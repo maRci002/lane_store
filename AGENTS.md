@@ -14,6 +14,13 @@ fvm dart format --output=none --set-exit-if-changed .
 fvm dart analyze --fatal-infos .
 ```
 
+In `packages/lane_store`:
+
+```sh
+fvm dart test
+fvm dart test -p chrome
+```
+
 In `apps/demo`:
 
 ```sh

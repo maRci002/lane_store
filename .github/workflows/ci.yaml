@@ -29,6 +29,14 @@ jobs:
       - name: Analyze
         run: dart analyze --fatal-infos .
 
+      - name: Test lane_store
+        run: dart test
+        working-directory: packages/lane_store
+
+      - name: Test lane_store in Chrome
+        run: dart test -p chrome
+        working-directory: packages/lane_store
+
       - name: Test the demo
         run: flutter test
         working-directory: apps/demo
