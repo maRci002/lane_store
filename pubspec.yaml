@@ -1,0 +1,12 @@
+name: lane_store_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+workspace:
+  - packages/lane_store
+  - packages/flutter_lane_store
+
+dev_dependencies:
+  flutter_lints: ^6.0.0

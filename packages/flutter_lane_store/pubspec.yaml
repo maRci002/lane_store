@@ -1,0 +1,17 @@
+name: flutter_lane_store
+description: Connects lane_store view models to the Flutter widget tree.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  lane_store: ^0.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
