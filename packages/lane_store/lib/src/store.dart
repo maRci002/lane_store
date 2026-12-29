@@ -101,3 +101,153 @@ final class Store<S> implements Readable<S> {
     }
   }
 }
+
+/// Asynchronous work on a [Lane]: a function that returns a stream of changes.
+///
+/// Usually it is an `async*` function. A live feed is mapped to changes with
+/// [Stream.map]. An `await for` would hold its subscription until the next
+/// event, even if the operation was replaced.
+typedef Operation<S> = Stream<Update<S>> Function();
+
+/// Lets only one operation at a time change the state of a [Store].
+///
+/// Operations that write the same data share a lane. The lane defines which
+/// operations compete, and the call decides what happens when the lane is busy:
+/// [restart] replaces the running operation, [drop] skips the new one.
+///
+/// ```dart
+/// final _trades = Store(const <Trade>[]);
+/// late final _pages = Lane(_trades);
+///
+/// // Replaces a running page load: that page belongs to the old list.
+/// Future<void> refresh() => _pages.restart(() async* {
+///   final page = await _repository.fetchPage();
+///   yield (_) => page;
+/// });
+///
+/// // Skipped while the lane is busy.
+/// Future<void> loadMore() => _pages.drop(() async* {
+///   final page = await _repository.fetchPage(after: _trades.value.lastOrNull);
+///   yield (trades) => [...trades, ...page];
+/// });
+/// ```
+///
+/// Every change is applied to the current state, so a change made while the
+/// operation was waiting is kept. The first one comes shortly after the call,
+/// because an `async*` body starts asynchronously. An immediate change uses
+/// [Store.update].
+///
+/// The returned future tells when to stop waiting, not what happened. A skipped
+/// or replaced call completes normally, and the outcome is in the state. That
+/// includes expected failures, such as being offline. Any other error is a bug:
+/// it ends the operation and completes the future.
+///
+/// An error in the `onCancel` callback of a feed always goes to the current
+/// [Zone]. So does an error in the rest of an `async*` body after the operation
+/// was replaced. An error that the stream has not delivered by then is lost.
+final class Lane<S> {
+  /// Creates a lane that changes the state of the given store.
+  ///
+  /// Keep it in a field, because two lanes do not know about each other.
+  Lane(this._store);
+
+  final Store<S> _store;
+
+  // The operation that was started last. The lane is busy while it is active.
+  _Run<S>? _latest;
+
+  /// Starts [operation], and replaces the running one.
+  ///
+  /// The replaced operation cannot change the state any more, and its caller
+  /// stops waiting at once. An `async*` function still runs to its next `yield`,
+  /// and the new operation does not wait for that.
+  Future<void> restart(Operation<S> operation) {
+    final replaced = _latest;
+    final done = Completer<void>();
+    final run = _latest = _Run(_store, done);
+    // Cancelling the old operation may run code that uses this lane, such as an
+    // `onCancel` callback. So the new one takes the lane first, and starts only
+    // if it still has it.
+    replaced?.end();
+    if (run.isActive) run.start(operation);
+    return done.future;
+  }
+
+  /// Starts [operation], or skips it if another one is running.
+  ///
+  /// The lane is busy as soon as this is called, so a double tap cannot start
+  /// two loads.
+  Future<void> drop(Operation<S> operation) {
+    if (_latest?.isActive ?? false) return Future.value();
+    return restart(operation);
+  }
+}
+
+// One operation that was started on a lane.
+final class _Run<S> {
+  _Run(this._store, this._done);
+
+  final Store<S> _store;
+
+  // Both are null after the end. The lane keeps its last run, which must not
+  // keep an error or a stream alive.
+  Completer<void>? _done;
+  StreamSubscription<Update<S>>? _subscription;
+
+  // Only an active run may change the state.
+  bool get isActive => _done != null;
+
+  void start(Operation<S> operation) {
+    try {
+      final changes = operation();
+      // The operation may have restarted its own lane.
+      if (!isActive) return;
+      // Not with cancelOnError: it holds an error back until the cleanup is
+      // done, and loses it if the operation is replaced in the meantime.
+      _subscription = changes.listen(_apply, onError: _fail, onDone: end);
+    } on Object catch (error, stack) {
+      _fail(error, stack);
+    }
+    // An `onListen` callback may have restarted the lane too, before there was a
+    // subscription to cancel.
+    if (!isActive) _cancel();
+  }
+
+  void end() {
+    final done = _done;
+    if (done == null) return;
+    _done = null;
+    done.complete();
+    _cancel();
+  }
+
+  void _apply(Update<S> change) {
+    // A cancelled stream should send nothing more, but the state must not
+    // depend on that.
+    if (!isActive) return;
+    try {
+      _store.update(change);
+    } on Object catch (error, stack) {
+      _fail(error, stack);
+    }
+  }
+
+  void _fail(Object error, StackTrace stack) {
+    final done = _done;
+    if (done == null) {
+      // Its caller has already stopped waiting.
+      Zone.current.handleUncaughtError(error, stack);
+      return;
+    }
+    _done = null;
+    done.completeError(error, stack);
+    _cancel();
+  }
+
+  void _cancel() {
+    final subscription = _subscription;
+    _subscription = null;
+    // Nobody waits for the returned future, so a late error goes to the zone.
+    unawaited(subscription?.cancel());
+  }
+}

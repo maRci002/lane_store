@@ -40,7 +40,7 @@ Future<void> loadMore() => _pages.drop(() async* {
 - The lane defines which operations compete. The call decides what happens when the lane is busy: `restart` replaces the running operation, `drop` skips the new one.
 - An operation returns a stream of changes, not finished states. Usually it is an `async*` function, and a live feed is mapped to changes with `Stream.map`. Each change is applied to the current state, so a display setting changed while the page was loading is kept.
 - Every `yield` is a stopping point. A replaced operation, or one whose store was closed, ends at its next `yield`, and its caller stops waiting at once. Saving and reloading is therefore one operation with a `yield` in between: if the user leaves during the save, the reload is never requested.
-- The operation turns expected failures, such as being offline, into state. Any other error is a bug and completes the returned future, or goes to the zone if the operation was already replaced or closed.
+- The operation turns expected failures, such as being offline, into state. Any other error is a bug and completes the returned future when the stream delivers it. An error in a feed's `onCancel` always goes to the zone, and so does an error in the rest of an `async*` body after the operation was replaced or closed.
 - A lost live connection is an event of the feed, not an error, so the last prices stay visible. An error would end the operation, and `try`/`catch` around `yield*` does not catch it.
 
 ## Alternatives
@@ -56,6 +56,7 @@ Future<void> loadMore() => _pages.drop(() async* {
 - Only the state is protected. A replaced operation still runs from its `await` to the next `yield`, and a request that was already sent is not aborted.
 - `restart` does not wait for the old operation. Its `finally` blocks may still run while the new one is already loading.
 - The returned future tells when to stop waiting, not what happened. A skipped or replaced call completes normally, the outcome is in the state.
+- Replacing or closing an operation cancels its stream at once. This also discards an error that the stream has not delivered yet, and on the web even one that an `async*` body threw just before. Such a bug goes unnoticed, but the state stays correct. Cancelling later would not save every error, and a replaced feed would stay connected in the meantime.
 - The first change comes shortly after the call, because an `async*` body starts asynchronously. The lane is busy at once, so a double tap cannot start two loads. An immediate change uses `update`.
 - A feed should not be read with `await for`. The loop would hold its subscription until the next event, which may never come.
 
