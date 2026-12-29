@@ -1,0 +1,8 @@
+# Shared by every package in the workspace.
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # A forgotten Future hides errors and work that outlives its owner.
+    - discarded_futures
+    - unawaited_futures
