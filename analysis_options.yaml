@@ -6,3 +6,5 @@ linter:
     # A forgotten Future hides errors and work that outlives its owner.
     - discarded_futures
     - unawaited_futures
+    # A const widget does not rebuild together with its parent.
+    - prefer_const_constructors
