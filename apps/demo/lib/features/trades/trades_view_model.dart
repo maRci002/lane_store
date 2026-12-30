@@ -4,13 +4,14 @@ import 'package:lane_store_demo/domain/trade_repository.dart';
 import 'package:lane_store_demo/features/trades/trades_state.dart';
 
 final class TradesViewModel {
-  TradesViewModel(this._repository);
+  TradesViewModel(this._repository, {LaneObserver? observer})
+    : _state = Store(const TradesState(), observer: observer);
 
   final TradeRepository _repository;
-  final _state = Store(const TradesState());
+  final Store<TradesState> _state;
 
   // Shared by everything that writes the list.
-  late final _pages = Lane(_state);
+  late final _pages = Lane(_state, debugLabel: 'pages');
 
   Readable<TradesState> get state => _state;
 
@@ -31,7 +32,7 @@ final class TradesViewModel {
       yield (s) =>
           s.copyWith(status: TradesStatus.loadingError, failure: () => failure);
     }
-  });
+  }, debugLabel: 'refresh');
 
   /// Loads the next page when the user gets near the end of the list.
   ///
@@ -69,7 +70,7 @@ final class TradesViewModel {
         failure: () => failure,
       );
     }
-  });
+  }, debugLabel: 'loadMore');
 
   Future<void> close() => _state.close();
 }

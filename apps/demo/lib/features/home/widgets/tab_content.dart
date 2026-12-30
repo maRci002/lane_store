@@ -3,6 +3,7 @@ import 'package:lane_store_demo/data/simulated_server.dart';
 import 'package:lane_store_demo/features/home/home_tab.dart';
 import 'package:lane_store_demo/features/markets/markets_screen.dart';
 import 'package:lane_store_demo/features/portfolio/portfolio_screen.dart';
+import 'package:lane_store_demo/features/simulation/activity_log.dart';
 import 'package:lane_store_demo/features/trades/trades_screen.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,10 +19,14 @@ class TabContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final server = context.read<SimulatedServer>();
+    final observer = context.read<ActivityLog>().record;
     return switch (tab) {
       HomeTab.portfolio => const PortfolioScreen(),
-      HomeTab.markets => MarketsScreen(feed: server.market),
-      HomeTab.trades => TradesScreen(repository: server.trades),
+      HomeTab.markets => MarketsScreen(feed: server.market, observer: observer),
+      HomeTab.trades => TradesScreen(
+        repository: server.trades,
+        observer: observer,
+      ),
     };
   }
 }

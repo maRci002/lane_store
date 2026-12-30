@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_lane_store/flutter_lane_store.dart';
+import 'package:lane_store/lane_store.dart';
 import 'package:lane_store_demo/domain/trade_repository.dart';
 import 'package:lane_store_demo/features/trades/trades_view_model.dart';
 import 'package:lane_store_demo/features/trades/widgets/refresh_button.dart';
@@ -11,14 +12,15 @@ import 'package:material_ui/material_ui.dart';
 
 /// Shows the trades of the market, and loads older ones while scrolling.
 class TradesScreen extends StatelessWidget {
-  const TradesScreen({required this.repository, super.key});
+  const TradesScreen({required this.repository, this.observer, super.key});
 
   final TradeRepository repository;
+  final LaneObserver? observer;
 
   @override
   Widget build(BuildContext context) => ViewModelScope(
     create: () {
-      final viewModel = TradesViewModel(repository);
+      final viewModel = TradesViewModel(repository, observer: observer);
       unawaited(viewModel.refresh());
       return viewModel;
     },
