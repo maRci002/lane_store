@@ -43,9 +43,14 @@ abstract interface class Readable<T> {
 /// the listeners would not be told.
 final class Store<S> implements Readable<S> {
   /// Creates a store that starts with the given state.
-  Store(this._value);
+  ///
+  /// The observer hears what happens to the operations on the lanes of this
+  /// store.
+  Store(this._value, {this._observer});
 
   S _value;
+
+  final LaneObserver? _observer;
 
   // Every call of [listen] has its own key, so the same function can listen
   // twice, and each of the two can be removed on its own.
@@ -141,8 +146,14 @@ final class Store<S> implements Readable<S> {
   Future<void> close() {
     _isClosed = true;
     _listeners.clear();
-    for (final run in _runs.toList()) {
-      run.end();
+    // Cancelling one stream may end another or make it fail, for example if they
+    // share a connection. So all operations end before the first cancellation.
+    final runs = _runs.toList();
+    for (final run in runs) {
+      run.end(LaneEvent.closed);
+    }
+    for (final run in runs) {
+      run.cancel();
     }
     return _cleanedUp;
   }
@@ -210,13 +221,18 @@ typedef Operation<S> = Stream<Update<S>> Function();
 /// [Zone]. So does an error in the rest of an `async*` body after the operation
 /// was replaced or its store was closed. An error that the stream has not
 /// delivered by then is lost.
+///
+/// To log what happens to the operations, give the store a [LaneObserver].
 final class Lane<S> {
   /// Creates a lane that changes the state of the given store.
   ///
-  /// Keep it in a field, because two lanes do not know about each other.
-  Lane(this._store);
+  /// Keep it in a field, because two lanes do not know about each other. The
+  /// debug label names the lane for a [LaneObserver], and has no other effect.
+  Lane(this._store, {this._debugLabel});
 
   final Store<S> _store;
+
+  final String? _debugLabel;
 
   // The operation that was started last. The lane is busy while it is active.
   _Run<S>? _latest;
@@ -226,7 +242,9 @@ final class Lane<S> {
   /// The replaced operation cannot change the state any more, and its caller
   /// stops waiting at once. An `async*` function still runs to its next `yield`,
   /// and the new operation does not wait for that.
-  Future<void> restart(Operation<S> operation) {
+  ///
+  /// The [debugLabel] names the operation for a [LaneObserver].
+  Future<void> restart(Operation<S> operation, {String? debugLabel}) {
     if (_store._isClosed) {
       return Future.error(
         StateError('Cannot start an operation on a closed store.'),
@@ -235,11 +253,14 @@ final class Lane<S> {
     }
     final replaced = _latest;
     final done = Completer<void>();
-    final run = _latest = _Run(_store, done);
+    final run = _latest = _Run(this, debugLabel, done);
     // Cancelling the old operation may run code that uses this lane or closes
     // the store, such as an `onCancel` callback. So the new one takes the lane
-    // first, and starts only if it still has it.
-    replaced?.end();
+    // first, and runs only if it still has it. Such code may also end the new
+    // one at once, so its start is reported before the cancellation.
+    replaced?.end(LaneEvent.replaced);
+    run.report(LaneEvent.started);
+    replaced?.cancel();
     if (run.isActive) run.start(operation);
     return done.future;
   }
@@ -248,28 +269,103 @@ final class Lane<S> {
   ///
   /// The lane is busy as soon as this is called, so a double tap cannot start
   /// two loads.
-  Future<void> drop(Operation<S> operation) {
-    if (_latest?.isActive ?? false) return Future.value();
-    return restart(operation);
+  ///
+  /// The [debugLabel] names the operation for a [LaneObserver].
+  Future<void> drop(Operation<S> operation, {String? debugLabel}) {
+    if (_latest?.isActive ?? false) {
+      _report(debugLabel, LaneEvent.dropped);
+      return Future.value();
+    }
+    return restart(operation, debugLabel: debugLabel);
+  }
+
+  void _report(String? operation, LaneEvent event) {
+    try {
+      _store._observer?.call(_debugLabel, operation, event);
+    } on Object catch (error, stack) {
+      // Later, because the error handler of the zone may close the store, and
+      // the lane may be just switching to the next operation.
+      scheduleMicrotask(() => Error.throwWithStackTrace(error, stack));
+    }
   }
 }
 
+/// What happened to an operation on a [Lane].
+///
+/// Every call of [Lane.restart] or [Lane.drop] on an open store reports either
+/// [started] or [dropped]. An operation that started reports exactly one of the
+/// other four when it ends.
+enum LaneEvent {
+  /// The operation took the lane.
+  started,
+
+  /// The operation was skipped, because the lane was busy.
+  dropped,
+
+  /// A newer operation took the lane.
+  replaced,
+
+  /// The store was closed while the operation was running.
+  closed,
+
+  /// The stream of the operation ended.
+  ///
+  /// This includes an expected failure, because the operation turns it into
+  /// state.
+  completed,
+
+  /// An error ended the operation, and completed the future of its caller.
+  failed,
+}
+
+/// Hears what happens to the operations of a [Store], for example to log it.
+///
+/// ```dart
+/// final _trades = Store(
+///   const <Trade>[],
+///   observer: (lane, operation, event) =>
+///       print('$lane/$operation: ${event.name}'),
+/// );
+/// late final _pages = Lane(_trades, debugLabel: 'pages');
+///
+/// // Prints "pages/refresh: started", and later "pages/refresh: completed".
+/// Future<void> refresh() => _pages.restart(_fetch, debugLabel: 'refresh');
+/// ```
+///
+/// The first two arguments are the debug labels of the lane and the operation,
+/// or null if they have none.
+///
+/// It is called at once, so [Lane.restart], [Lane.drop] and [Store.close] call
+/// it before they return. It only watches, and must not start an operation or
+/// close the store. An error in it goes to the current [Zone], and does not
+/// disturb the lane.
+typedef LaneObserver = void Function(
+  String? lane,
+  String? operation,
+  LaneEvent event,
+);
+
 // One operation that was started on a lane.
 final class _Run<S> {
-  _Run(this._store, this._done) {
+  _Run(this._lane, this._debugLabel, this._done) {
     _store._runs.add(this);
   }
 
-  final Store<S> _store;
+  final Lane<S> _lane;
+  final String? _debugLabel;
 
   // Both are null after the end. The lane keeps its last run, which must not
   // keep an error or a stream alive.
   Completer<void>? _done;
   StreamSubscription<Update<S>>? _subscription;
 
+  Store<S> get _store => _lane._store;
+
   // Only an active run may change the state. A closed store has none, not even
   // while [Store.close] is still ending them one by one.
   bool get isActive => _done != null && !_store._isClosed;
+
+  void report(LaneEvent event) => _lane._report(_debugLabel, event);
 
   void start(Operation<S> operation) {
     try {
@@ -284,23 +380,25 @@ final class _Run<S> {
     }
     // An `onListen` callback may have done the same, before there was a
     // subscription to cancel.
-    if (!isActive) _cancel();
+    if (!isActive) cancel();
   }
 
-  void end() {
+  // Ends the right to change the state, and the caller stops waiting. The
+  // stream keeps running until [cancel] is called.
+  void end(LaneEvent event) {
     final done = _done;
     if (done == null) return;
     _done = null;
     _store._runs.remove(this);
     done.complete();
-    _cancel();
+    report(event);
   }
 
   void _finish() {
     // A stream cleans up before it reports that it is done. Cancelling it again
     // would only report an error in that cleanup twice.
     _subscription = null;
-    end();
+    end(LaneEvent.completed);
   }
 
   void _apply(Update<S> change) {
@@ -324,10 +422,11 @@ final class _Run<S> {
     _done = null;
     _store._runs.remove(this);
     done.completeError(error, stack);
-    _cancel();
+    report(LaneEvent.failed);
+    cancel();
   }
 
-  void _cancel() {
+  void cancel() {
     final subscription = _subscription;
     if (subscription == null) return;
     _subscription = null;
