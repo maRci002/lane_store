@@ -63,6 +63,7 @@ class CounterButton extends StatelessWidget {
 The user can refresh the trades while the next page is still loading. That page belongs to the old list, so it must not get into the new one. Both operations write the same list, so they share a lane:
 
 ```dart
+final _state = Store(const TradesState());
 late final _pages = Lane(_state);
 
 // Replaces the running operation.
