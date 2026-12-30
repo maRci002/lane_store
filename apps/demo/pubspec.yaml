@@ -12,6 +12,7 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_lane_store: ^0.1.0
+  lane_store: ^0.1.0
   material_ui: ^1.1.0
 
 dev_dependencies:
