@@ -6,3 +6,8 @@ analyzer:
     - android/**
     - ios/**
     - web/**
+
+linter:
+  rules:
+    # A full path stays the same when the importing file moves.
+    - always_use_package_imports
