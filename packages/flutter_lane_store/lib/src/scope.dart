@@ -92,13 +92,13 @@ class _ViewModelScopeState<VM extends Object, S>
   @override
   void dispose() {
     // First, because the view model may still change its state in its close.
-    _stopListening();
+    unawaited(Future.sync(_stopListening));
     _close();
     super.dispose();
   }
 
   // An error thrown in dispose would keep Flutter from disposing other widgets.
-  // Future.sync passes it to the zone instead.
+  // Future.sync passes it to the zone instead, here and in dispose.
   void _close() => unawaited(Future.sync(() => widget.close(_viewModel)));
 
   @override
