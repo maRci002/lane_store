@@ -196,6 +196,28 @@ void main() {
     expect(store.value, 0);
   });
 
+  test('an error that arrives during close goes to the zone', () async {
+    final errors = <Object>[];
+    var stopped = false;
+    runZonedGuarded(() {
+      final store = Store(0);
+      final prices = StreamController<Update<int>>(sync: true);
+      final orders = StreamController<Update<int>>(
+        // Both feeds may share a connection that reports a last error.
+        onCancel: () => prices.addError(StateError('bug')),
+      );
+      unawaited(Lane(store).restart(() => orders.stream));
+      final watch = Lane(store).restart(() => prices.stream);
+      unawaited(watch.then((_) => stopped = true));
+
+      unawaited(store.close());
+    }, (error, _) => errors.add(error));
+    await pumpEventQueue();
+
+    expect(stopped, isTrue); // The caller does not get the error.
+    expect(errors, [isStateError]);
+  });
+
   test('an error in the cleanup goes to the zone, not to close', () async {
     final errors = <Object>[];
     await runZonedGuarded(() async {
