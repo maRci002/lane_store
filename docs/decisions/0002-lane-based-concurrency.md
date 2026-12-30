@@ -15,6 +15,7 @@ In both cases the code after an `await` cannot know whether its result is still 
 Operations that write the same data share a `Lane`. Only one operation at a time may change the state through a lane:
 
 ```dart
+final _state = Store(const TradesState());
 late final _pages = Lane(_state);
 
 // Replaces a running page load: that page belongs to the old list.
