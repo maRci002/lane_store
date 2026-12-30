@@ -13,7 +13,8 @@ abstract interface class Readable<T> {
   /// The current state.
   T get value;
 
-  /// Calls [onChange] after every change, until the returned function is called.
+  /// Calls [onChange] after every change, until the returned function is called
+  /// or the store is closed.
   ///
   /// [onChange] gets no value, it reads [value]. So it always sees the latest
   /// state, and it may skip an intermediate one when another listener changes
@@ -33,6 +34,8 @@ abstract interface class Readable<T> {
 ///   Readable<int> get count => _count;
 ///
 ///   void increment() => _count.update((n) => n + 1);
+///
+///   Future<void> close() => _count.close();
 /// }
 /// ```
 ///
@@ -51,6 +54,22 @@ final class Store<S> implements Readable<S> {
   // True while the function passed to [update] is running.
   bool _isUpdating = false;
 
+  // The operations that are running now, on any lane.
+  final Set<_Run<S>> _runs = {};
+
+  // One future for every cancelled operation that is still cleaning up. Some of
+  // them may have been replaced long before the store is closed.
+  final Set<Future<void>> _cleanups = {};
+
+  bool _isClosed = false;
+
+  // What [close] returns. An `onListen` or `onCancel` callback may close the
+  // store too, and the cleanup of its stream is not known until the callback
+  // returns. So the cleanups are read a microtask later.
+  late final Future<void> _cleanedUp = Future.microtask(
+    () => Future.wait(_cleanups),
+  );
+
   @override
   S get value => _value;
 
@@ -63,7 +82,10 @@ final class Store<S> implements Readable<S> {
   ///
   /// [change] must not call [update] on the same store, because one of the two
   /// changes would be lost. An assert catches this in debug mode.
+  ///
+  /// Throws a [StateError] if the store is closed.
   void update(Update<S> change) {
+    _checkOpen();
     assert(
       !_isUpdating,
       'update() was called inside the function passed to update() on the same '
@@ -77,6 +99,7 @@ final class Store<S> implements Readable<S> {
     } finally {
       _isUpdating = false;
     }
+    _checkOpen(); // Again, because [change] may have closed the store.
     if (next == _value) return;
     _value = next;
     _notify();
@@ -85,8 +108,47 @@ final class Store<S> implements Readable<S> {
   @override
   void Function() listen(void Function() onChange) {
     final key = Object();
-    _listeners[key] = onChange;
+    // A closed store never changes again, so it does not hold on to a listener.
+    if (!_isClosed) _listeners[key] = onChange;
     return () => _listeners.remove(key);
+  }
+
+  /// Ends everything that belongs to this store.
+  ///
+  /// At once, the state is frozen, the listeners are removed, and the running
+  /// operations are cancelled, so their callers stop waiting. The last state
+  /// can still be read.
+  ///
+  /// The returned future completes when all cancelled operations have finished
+  /// their cleanup, such as a `finally` block, including the ones that were
+  /// replaced earlier. An error in the cleanup goes to the current [Zone], not
+  /// to this future. Calling this again returns the same future.
+  ///
+  /// If an operation waits for a reply that never comes, the future never
+  /// completes. An operation must not wait for this future, not even in its
+  /// cleanup, because it would wait for itself.
+  ///
+  /// Dart does not always report the end of a cleanup correctly. The future
+  /// completes too early if a feed ends by itself and closes the store in its
+  /// `onCancel` callback. It never completes if the cleanup of a feed waits for
+  /// a future that fails in another error zone. A stream inside `yield*` that
+  /// closes the store in its `onListen` callback stays connected, and the
+  /// future completes only after that stream has ended.
+  ///
+  /// Changing a closed store or starting work on it is a bug: [update] throws a
+  /// [StateError], and [Lane.restart] and [Lane.drop] deliver one through their
+  /// future.
+  Future<void> close() {
+    _isClosed = true;
+    _listeners.clear();
+    for (final run in _runs.toList()) {
+      run.end();
+    }
+    return _cleanedUp;
+  }
+
+  void _checkOpen() {
+    if (_isClosed) throw StateError('Cannot update a closed store.');
   }
 
   void _notify() {
@@ -137,14 +199,17 @@ typedef Operation<S> = Stream<Update<S>> Function();
 /// because an `async*` body starts asynchronously. An immediate change uses
 /// [Store.update].
 ///
-/// The returned future tells when to stop waiting, not what happened. A skipped
-/// or replaced call completes normally, and the outcome is in the state. That
-/// includes expected failures, such as being offline. Any other error is a bug:
-/// it ends the operation and completes the future.
+/// The returned future tells when to stop waiting, not what happened. A call
+/// that was skipped, replaced or ended by [Store.close] completes normally, and
+/// the outcome is in the state. That includes expected failures, such as being
+/// offline. Any other error is a bug: it ends the operation and completes the
+/// future. Starting an operation on a closed store is a bug too: it does not
+/// run, and the future completes with a [StateError].
 ///
 /// An error in the `onCancel` callback of a feed always goes to the current
 /// [Zone]. So does an error in the rest of an `async*` body after the operation
-/// was replaced. An error that the stream has not delivered by then is lost.
+/// was replaced or its store was closed. An error that the stream has not
+/// delivered by then is lost.
 final class Lane<S> {
   /// Creates a lane that changes the state of the given store.
   ///
@@ -162,12 +227,18 @@ final class Lane<S> {
   /// stops waiting at once. An `async*` function still runs to its next `yield`,
   /// and the new operation does not wait for that.
   Future<void> restart(Operation<S> operation) {
+    if (_store._isClosed) {
+      return Future.error(
+        StateError('Cannot start an operation on a closed store.'),
+        StackTrace.current,
+      );
+    }
     final replaced = _latest;
     final done = Completer<void>();
     final run = _latest = _Run(_store, done);
-    // Cancelling the old operation may run code that uses this lane, such as an
-    // `onCancel` callback. So the new one takes the lane first, and starts only
-    // if it still has it.
+    // Cancelling the old operation may run code that uses this lane or closes
+    // the store, such as an `onCancel` callback. So the new one takes the lane
+    // first, and starts only if it still has it.
     replaced?.end();
     if (run.isActive) run.start(operation);
     return done.future;
@@ -185,7 +256,9 @@ final class Lane<S> {
 
 // One operation that was started on a lane.
 final class _Run<S> {
-  _Run(this._store, this._done);
+  _Run(this._store, this._done) {
+    _store._runs.add(this);
+  }
 
   final Store<S> _store;
 
@@ -194,21 +267,22 @@ final class _Run<S> {
   Completer<void>? _done;
   StreamSubscription<Update<S>>? _subscription;
 
-  // Only an active run may change the state.
-  bool get isActive => _done != null;
+  // Only an active run may change the state. A closed store has none, not even
+  // while [Store.close] is still ending them one by one.
+  bool get isActive => _done != null && !_store._isClosed;
 
   void start(Operation<S> operation) {
     try {
       final changes = operation();
-      // The operation may have restarted its own lane.
+      // The operation may have restarted its own lane or closed the store.
       if (!isActive) return;
       // Not with cancelOnError: it holds an error back until the cleanup is
       // done, and loses it if the operation is replaced in the meantime.
-      _subscription = changes.listen(_apply, onError: _fail, onDone: end);
+      _subscription = changes.listen(_apply, onError: _fail, onDone: _finish);
     } on Object catch (error, stack) {
       _fail(error, stack);
     }
-    // An `onListen` callback may have restarted the lane too, before there was a
+    // An `onListen` callback may have done the same, before there was a
     // subscription to cancel.
     if (!isActive) _cancel();
   }
@@ -217,8 +291,16 @@ final class _Run<S> {
     final done = _done;
     if (done == null) return;
     _done = null;
+    _store._runs.remove(this);
     done.complete();
     _cancel();
+  }
+
+  void _finish() {
+    // A stream cleans up before it reports that it is done. Cancelling it again
+    // would only report an error in that cleanup twice.
+    _subscription = null;
+    end();
   }
 
   void _apply(Update<S> change) {
@@ -240,14 +322,21 @@ final class _Run<S> {
       return;
     }
     _done = null;
+    _store._runs.remove(this);
     done.completeError(error, stack);
     _cancel();
   }
 
   void _cancel() {
     final subscription = _subscription;
+    if (subscription == null) return;
     _subscription = null;
-    // Nobody waits for the returned future, so a late error goes to the zone.
-    unawaited(subscription?.cancel());
+    // [Store.close] waits for the cleanup, but a late error goes to the zone.
+    final cleanup = subscription.cancel().then<void>(
+      (_) {},
+      onError: Zone.current.handleUncaughtError,
+    );
+    _store._cleanups.add(cleanup);
+    unawaited(cleanup.whenComplete(() => _store._cleanups.remove(cleanup)));
   }
 }
