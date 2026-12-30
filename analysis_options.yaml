@@ -1,8 +1,17 @@
 # Shared by every package in the workspace.
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  language:
+    # No silent dynamic: it turns a type error into a crash at runtime.
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+
 linter:
   rules:
+    # A bare catch also hides bugs, not only the expected failures.
+    - avoid_catches_without_on_clauses
     # A forgotten Future hides errors and work that outlives its owner.
     - discarded_futures
     - unawaited_futures
