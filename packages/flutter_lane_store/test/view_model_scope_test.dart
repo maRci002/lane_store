@@ -23,6 +23,16 @@ final class CounterViewModel {
   Future<void> close() => _count.close();
 }
 
+/// A source that fails when the scope stops listening.
+final class BrokenSource implements Readable<int> {
+  @override
+  int get value => 0;
+
+  @override
+  void Function() listen(void Function() onChange) =>
+      () => throw StateError('bug');
+}
+
 class IncrementButton extends StatelessWidget {
   const IncrementButton({super.key});
 
@@ -193,6 +203,36 @@ void main() {
 
     expect(errors, [isStateError]);
     expect(next.increment, throwsStateError); // It is closed.
+  });
+
+  testWidgets('a source that fails to stop does not keep a scope open', (
+    tester,
+  ) async {
+    final errors = <Object>[];
+    final broken = CounterViewModel();
+    final next = CounterViewModel();
+    await tester.pumpWidget(
+      Column(
+        children: [
+          ViewModelScope(
+            create: () => broken,
+            source: (_) => BrokenSource(),
+            close: (vm) => vm.close(),
+            child: const SizedBox(),
+          ),
+          counterScope(create: () => next, child: const SizedBox()),
+        ],
+      ),
+    );
+
+    await runZonedGuarded(
+      () => tester.pumpWidget(const SizedBox()),
+      (error, _) => errors.add(error),
+    );
+
+    expect(errors, [isStateError]);
+    expect(broken.increment, throwsStateError); // It is closed.
+    expect(next.increment, throwsStateError);
   });
 
   testWidgets('the nearest view model of a type wins', (tester) async {
