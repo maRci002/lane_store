@@ -29,5 +29,8 @@ Status: Accepted, 2026-12-29
 - The state is found by its type. If two scopes above a widget have the same state type, the nearest one wins.
 - An app that also imports `provider` has to hide one pair of extensions, because `read` and `select` would be ambiguous.
 - The scope does not wait for `close()`. If a request never answers, that future never completes, but the screen still closes at once.
+- `close()` learns from `StreamSubscription.cancel()` when a cleanup is over, and Dart gets this wrong in three rare cases. If a feed ends by itself and closes the store in its `onCancel`, the future completes too early. If the cleanup of a feed waits for a future that fails in another [error zone][error-zone], it never completes. If a stream inside `yield*` closes the store in its `onListen`, that stream stays connected, and the future completes only after the stream has ended. The state is frozen in all three. Cancelling a microtask later would solve the first and the last, but then a feed would still be connected when `close()` returns.
+- An error in the cleanup of a feed that ends by itself can reach the zone twice. Dart reports it, and so does the store if the feed is replaced or closed in the meantime, because `close()` has to wait for that cleanup too.
 
 [inherited-model]: https://github.com/flutter/flutter/blob/3.50.4/packages/flutter/lib/src/widgets/inherited_model.dart#L224
+[error-zone]: https://api.dart.dev/dart-async/runZonedGuarded.html

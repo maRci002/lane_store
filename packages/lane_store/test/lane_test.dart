@@ -199,6 +199,21 @@ void main() {
     expect(errors, [isStateError]);
   });
 
+  test('a feed that ends reports an error in its cleanup only once', () async {
+    final errors = <Object>[];
+    await runZonedGuarded(() async {
+      final feed = StreamController<Update<int>>(
+        onCancel: () async => throw StateError('bug'),
+      );
+      final watch = Lane(Store(0)).restart(() => feed.stream);
+      unawaited(feed.close());
+      await watch; // Completes normally.
+      await pumpEventQueue();
+    }, (error, _) => errors.add(error));
+
+    expect(errors, [isStateError]);
+  });
+
   test('an error is not lost if the lane restarts during cleanup', () async {
     final cleanup = Completer<void>();
     final feed = StreamController<Update<int>>(onCancel: () => cleanup.future);
