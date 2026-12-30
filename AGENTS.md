@@ -21,6 +21,12 @@ fvm dart test
 fvm dart test -p chrome
 ```
 
+In `packages/flutter_lane_store`:
+
+```sh
+fvm flutter test
+```
+
 In `apps/demo`:
 
 ```sh
