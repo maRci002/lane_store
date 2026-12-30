@@ -4,6 +4,8 @@ A small state management library for Dart and Flutter, with a demo trading app. 
 
 [![CI](https://github.com/maRci002/lane_store/actions/workflows/ci.yaml/badge.svg)](https://github.com/maRci002/lane_store/actions/workflows/ci.yaml)
 
+**[Try the live demo](https://marci002.github.io/lane_store/)** in the browser, without installing anything.
+
 ![The trades of the demo beside the simulation panel. The activity log shows that a refresh has replaced a page load.](docs/images/trades.png)
 
 | Folder | Content |
