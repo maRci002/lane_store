@@ -12,4 +12,12 @@ void main() {
       r'$1,000,000.00',
     ]);
   });
+
+  test('a change is a percentage with a sign', () {
+    expect([0.012, 0.0, -0.00345].map(formatChange), [
+      '+1.20%',
+      '+0.00%',
+      '-0.34%',
+    ]);
+  });
 }
