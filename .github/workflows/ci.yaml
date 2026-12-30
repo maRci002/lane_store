@@ -37,6 +37,10 @@ jobs:
         run: dart test -p chrome
         working-directory: packages/lane_store
 
+      - name: Test flutter_lane_store
+        run: flutter test
+        working-directory: packages/flutter_lane_store
+
       - name: Test the demo
         run: flutter test
         working-directory: apps/demo
