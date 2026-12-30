@@ -115,6 +115,8 @@ cd apps/demo
 flutter test
 ```
 
+Disposal and resource cleanup are tested in [`close_test.dart`](packages/lane_store/test/close_test.dart) for the store, its operations and its feeds, and in [`view_model_scope_test.dart`](packages/flutter_lane_store/test/view_model_scope_test.dart) for the scope.
+
 ## What the demo shows
 
 The portfolio is static data, the markets are a price feed that never stops, and the trades are an infinite scrolling list. The prices and the trades are generated, so there is no server to set up.
