@@ -41,6 +41,7 @@ Widget counterScope({
 }) => ViewModelScope(
   key: key,
   create: create,
+  source: (vm) => vm.count,
   close: close ?? (CounterViewModel vm) => vm.close(),
   child: child,
 );
@@ -129,6 +130,42 @@ void main() {
     );
 
     expect(errors, [isStateError]);
+  });
+
+  testWidgets('a source that throws still closes the view model', (
+    tester,
+  ) async {
+    final vm = CounterViewModel();
+    await tester.pumpWidget(
+      ViewModelScope<CounterViewModel, int>(
+        create: () => vm,
+        source: (_) => throw StateError('bug'),
+        close: (vm) => vm.close(),
+        child: const SizedBox(),
+      ),
+    );
+
+    expect(tester.takeException(), isStateError);
+    expect(vm.increment, throwsStateError); // It is closed.
+  });
+
+  testWidgets('the view model may change its state in create and close', (
+    tester,
+  ) async {
+    final vm = CounterViewModel();
+    await tester.pumpWidget(
+      counterScope(
+        create: () => vm..increment(),
+        close: (vm) {
+          vm.increment();
+          return vm.close();
+        },
+      ),
+    );
+
+    await tester.pumpWidget(const SizedBox());
+
+    expect(vm.count.value, 2);
   });
 
   testWidgets('a close that throws at once does not stop the next scope', (

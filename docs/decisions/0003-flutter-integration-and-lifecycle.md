@@ -17,15 +17,16 @@ Status: Accepted, 2026-12-29
 
 ## Alternatives
 
-- **`InheritedModel`.** Flutter's own way to depend on a part of inherited data. It [keeps every aspect a widget has asked for][inherited-model]. With selectors as aspects, they would pile up with every build, and a row that switched from AAPL to MSFT would still rebuild for AAPL. The scope has its own `InheritedElement`, which starts over with each build.
+- **`InheritedModel`.** Flutter's own way to depend on a part of inherited data. It [keeps every aspect a widget has asked for][inherited-model]. With selectors as aspects, they would pile up with every build, and a row that switched from AAPL to MSFT would still rebuild for AAPL. The scope has its own `InheritedElement`, which starts over at the first `select` of each build.
 - **Builder widgets**, like `ValueListenableBuilder`. They need no extension methods, but add a level of nesting for every selected value.
 - **A `ViewModel` interface** with `state` and `close()`. The scope would need two fewer parameters, but every view model would have to implement a type of the library.
 
 ## Consequences
 
-- `select` works only in the `build` method of a widget. In a callback or an `itemBuilder`, an assert explains what to do instead.
-- A widget below the scope must not call `update` in `initState` or `build`. The scope is already listening, and Flutter refuses to rebuild it in the middle of a build, as with `setState`. A load that starts with the screen therefore runs on a lane, whose first change comes after the build. Inside `create`, `update` is fine, because nobody is listening yet.
-- When an item is removed, the selector of its row may throw while the scope checks which widgets to rebuild. The scope counts that as a change and marks the row for rebuilding. A removed row is gone before that happens, so the screen survives. In a row that stays, the selector throws again in `build`, where Flutter reports the error, so real bugs are not hidden.
+- `select` works only in the `build` method of a widget. In a callback, an `itemBuilder` or a `LayoutBuilder`, an assert explains what to do instead.
+- A widget below the scope must not call `update` in `initState`, `build` or `dispose`. The scope is already listening, and Flutter refuses to rebuild it while it builds or removes widgets, as with `setState`. A load that starts with the screen therefore runs on a lane, whose first change comes after the build. Inside `create`, `update` is fine, because nobody is listening yet.
+- When an item is removed, the selector of its row may throw while the scope checks which widgets to rebuild. The scope counts that as a change and marks the row for rebuilding. A removed row is gone before that happens, so the screen survives. In a row that stays, the selector throws again in `build`, where Flutter reports the error, so real bugs are not hidden. Such a row is built again after every change of the state, so it recovers when its data comes back.
+- A widget that calls `select` only under a condition keeps its old selections after a build that selects nothing. Until one of them changes, their selectors may still run on every change of the state. That change rebuilds the widget one unneeded time and drops them.
 - The state is found by its type. If two scopes above a widget have the same state type, the nearest one wins.
 - An app that also imports `provider` has to hide `ScopeContext`, or `ReadContext` and `SelectContext` of `provider`, because `read` and `select` would be ambiguous.
 - The scope does not wait for `close()`. If a request never answers, that future never completes, but the screen still closes at once.

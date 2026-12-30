@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:lane_store/lane_store.dart';
 
 /// Creates a view model, offers it to the widgets below, and closes it when the
 /// scope leaves the tree.
@@ -12,6 +13,7 @@ import 'package:flutter/widgets.dart';
 ///   @override
 ///   Widget build(BuildContext context) => ViewModelScope(
 ///     create: () => CounterViewModel(),
+///     source: (vm) => vm.count,
 ///     close: (vm) => vm.close(),
 ///     child: const CounterButton(),
 ///   );
@@ -23,7 +25,7 @@ import 'package:flutter/widgets.dart';
 ///   @override
 ///   Widget build(BuildContext context) => TextButton(
 ///     onPressed: () => context.read<CounterViewModel>().increment(),
-///     child: const Text('Add one'),
+///     child: Text('${context.select((int count) => count)}'),
 ///   );
 /// }
 /// ```
@@ -31,10 +33,16 @@ import 'package:flutter/widgets.dart';
 /// The scope keeps its view model when it is rebuilt, even with other
 /// callbacks. To start over, for example when the screen switches to another
 /// account, give the scope another [key].
-final class ViewModelScope<VM extends Object> extends StatefulWidget {
+///
+/// The widgets below must not change the state in `initState`, `build` or
+/// `dispose`. The scope listens to it, and Flutter refuses to rebuild the scope
+/// at that point, as with [State.setState]. A load on a [Lane] may start in
+/// `initState`, because its first change comes later.
+final class ViewModelScope<VM extends Object, S> extends StatefulWidget {
   /// Creates a scope for the widgets in [child].
   const ViewModelScope({
     required this.create,
+    required this.source,
     required this.close,
     required this.child,
     super.key,
@@ -43,7 +51,11 @@ final class ViewModelScope<VM extends Object> extends StatefulWidget {
   /// Creates the view model. Called once, when the scope enters the tree.
   ///
   /// It must return a new view model, because the scope closes it in the end.
+  /// It may already change the state, because the scope does not listen yet.
   final VM Function() create;
+
+  /// Returns the state for [ScopeContext.select]. Called once, after [create].
+  final Readable<S> Function(VM vm) source;
 
   /// Closes the view model. Called once, when the scope leaves the tree.
   ///
@@ -55,30 +67,45 @@ final class ViewModelScope<VM extends Object> extends StatefulWidget {
   final Widget child;
 
   @override
-  State<ViewModelScope<VM>> createState() => _ViewModelScopeState<VM>();
+  State<ViewModelScope<VM, S>> createState() => _ViewModelScopeState<VM, S>();
 }
 
-class _ViewModelScopeState<VM extends Object>
-    extends State<ViewModelScope<VM>> {
+class _ViewModelScopeState<VM extends Object, S>
+    extends State<ViewModelScope<VM, S>> {
   late final VM _viewModel;
+  late final Readable<S> _source;
+  late final void Function() _stopListening;
 
   @override
   void initState() {
     super.initState();
     _viewModel = widget.create();
+    try {
+      _source = widget.source(_viewModel);
+      _stopListening = _source.listen(() => setState(() {}));
+    } on Object {
+      _close(); // Flutter does not call dispose after a failed initState.
+      rethrow;
+    }
   }
 
   @override
   void dispose() {
-    // An error thrown in dispose would keep Flutter from disposing other
-    // widgets. Future.sync passes it to the zone instead.
-    unawaited(Future.sync(() => widget.close(_viewModel)));
+    // First, because the view model may still change its state in its close.
+    _stopListening();
+    _close();
     super.dispose();
   }
 
+  // An error thrown in dispose would keep Flutter from disposing other widgets.
+  // Future.sync passes it to the zone instead.
+  void _close() => unawaited(Future.sync(() => widget.close(_viewModel)));
+
   @override
-  Widget build(BuildContext context) =>
-      _InheritedViewModel(viewModel: _viewModel, child: widget.child);
+  Widget build(BuildContext context) => _InheritedViewModel(
+    viewModel: _viewModel,
+    child: _InheritedValue(value: _source.value, child: widget.child),
+  );
 }
 
 /// Finds what the scopes above a widget offer.
@@ -91,10 +118,47 @@ extension ScopeContext on BuildContext {
   /// ```dart
   /// onPressed: () => context.read<CounterViewModel>().increment(),
   /// ```
+  ///
+  /// The widget does not hear about changes of the state. To show the state,
+  /// use [select].
   VM read<VM extends Object>() {
     final scope = getInheritedWidgetOfExactType<_InheritedViewModel<VM>>();
     if (scope == null) throw _notFound(VM);
     return scope.viewModel;
+  }
+
+  /// Returns a part of the state, and rebuilds this widget when that part
+  /// changes.
+  ///
+  /// ```dart
+  /// final price = context.select((MarketState state) => state.prices[symbol]);
+  /// ```
+  ///
+  /// The type of the parameter decides which state is read.
+  ///
+  /// The [selector] is called again after every change of the state, so it must
+  /// be fast and have no side effects. Its results are compared with `==`. So
+  /// return a field, or a record of several fields, but not a new list, which
+  /// never equals the last one.
+  ///
+  /// This works only in the `build` method of the widget that the context
+  /// belongs to, where it can be called several times. In a callback, such as
+  /// `onPressed`, use [read]. In an `itemBuilder`, return a widget that selects
+  /// its own data. An assert catches mistakes in debug mode.
+  T select<S, T>(T Function(S state) selector) {
+    assert(
+      debugDoingBuild,
+      'context.select() works only in the build method of the widget that the '
+      'context belongs to. In a callback, such as onPressed, use '
+      'context.read(). In an itemBuilder or a LayoutBuilder, return a widget '
+      'that calls context.select() in its own build method.',
+    );
+    final selection = _Selection(selector);
+    final scope = dependOnInheritedWidgetOfExactType<_InheritedValue<S>>(
+      aspect: selection,
+    );
+    if (scope == null) throw _notFound(S);
+    return selection.select(scope.value);
   }
 }
 
@@ -114,4 +178,84 @@ class _InheritedViewModel<VM extends Object> extends InheritedWidget {
   // A scope never replaces its view model.
   @override
   bool updateShouldNotify(_InheritedViewModel<VM> oldWidget) => false;
+}
+
+class _InheritedValue<S> extends InheritedWidget {
+  const _InheritedValue({required this.value, required super.child});
+
+  final S value;
+
+  // Every selection compares its own part, so this need not compare the whole.
+  @override
+  bool updateShouldNotify(_InheritedValue<S> oldWidget) =>
+      !identical(oldWidget.value, value);
+
+  @override
+  InheritedElement createElement() => _InheritedValueElement<S>(this);
+}
+
+// Rebuilds a widget only when a part that it has selected changes.
+class _InheritedValueElement<S> extends InheritedElement {
+  _InheritedValueElement(_InheritedValue<S> super.widget);
+
+  @override
+  void updateDependencies(Element dependent, Object? aspect) {
+    var build = getDependencies(dependent) as _Build<S>?;
+    if (build == null || build.isOver) {
+      build = _Build();
+      setDependencies(dependent, build);
+    }
+    build.selections.add(aspect! as _Selection<S, Object?>);
+  }
+
+  @override
+  void notifyDependent(_InheritedValue<S> oldWidget, Element dependent) {
+    final selections = (getDependencies(dependent)! as _Build<S>).selections;
+    final next = (widget as _InheritedValue<S>).value;
+    if (selections.any((selection) => selection.isChangedIn(next))) {
+      // The next build selects again, but only what it still needs.
+      selections.clear();
+      dependent.didChangeDependencies();
+    }
+  }
+}
+
+// What a widget has selected in one build.
+class _Build<S> {
+  _Build() {
+    // A build is synchronous, so it is over when this runs. The next selection
+    // belongs to a new build, which starts over.
+    scheduleMicrotask(() => isOver = true);
+  }
+
+  bool isOver = false;
+
+  final List<_Selection<S, Object?>> selections = [];
+}
+
+// One call of [ScopeContext.select].
+class _Selection<S, T> {
+  _Selection(this._selector);
+
+  final T Function(S state) _selector;
+
+  // Nothing equals the first value. So if the selector throws, any change of
+  // the state rebuilds the widget, because it may bring the data back.
+  Object? _selected = Object();
+
+  T select(S state) {
+    final selected = _selector(state);
+    _selected = selected;
+    return selected;
+  }
+
+  bool isChangedIn(S next) {
+    try {
+      return _selector(next) != _selected;
+    } on Object {
+      // The item of a list row may be gone. Then the row is removed before it
+      // could rebuild. If the row stays, its build reports the error.
+      return true;
+    }
+  }
 }
