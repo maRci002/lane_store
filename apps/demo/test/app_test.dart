@@ -31,6 +31,9 @@ void main() {
 
     await openTab(tester, 'Markets');
     expect(find.text('Live'), findsOneWidget);
+
+    await openTab(tester, 'Trades');
+    expect(find.text('20 loaded'), findsOneWidget);
   });
 
   testWidgets('the order of the holdings survives another tab', (tester) async {

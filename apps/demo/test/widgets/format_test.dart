@@ -20,4 +20,8 @@ void main() {
       '-0.34%',
     ]);
   });
+
+  test('a time has two digits everywhere', () {
+    expect(formatTime(DateTime(2026, 1, 5, 9, 5)), '09:05:00');
+  });
 }
