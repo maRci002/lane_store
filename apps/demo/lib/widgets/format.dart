@@ -13,4 +13,8 @@ String formatChange(double change) {
   return '${change < 0 ? '' : '+'}$percent%';
 }
 
+/// Formats the time of the day, such as 09:05:00.
+String formatTime(DateTime time) =>
+    [time.hour, time.minute, time.second].map(_twoDigits).join(':');
+
 String _twoDigits(int number) => '$number'.padLeft(2, '0');
