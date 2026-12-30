@@ -108,6 +108,43 @@ class _ViewModelScopeState<VM extends Object, S>
   );
 }
 
+/// Offers a plain value, such as the item of a list row, to the widgets below.
+///
+/// ```dart
+/// ListView.builder(
+///   itemCount: trades.length,
+///   itemBuilder: (_, index) =>
+///       ValueScope(value: trades[index], child: const TradeRow()),
+/// )
+/// ```
+///
+/// The widgets in the row read it with [ScopeContext.select], for example
+/// `context.select((Trade trade) => trade.price)`. So the row needs no
+/// parameter and can be `const`. It is not rebuilt together with the list, for
+/// example after a new page. When its item changes, only the widgets that show
+/// the changed part are rebuilt.
+///
+/// The value also stays with a row that is dragged in a [ReorderableList].
+/// Flutter shows that row in an overlay, which is not below the
+/// [ViewModelScope] of the screen.
+///
+/// The value must be immutable, like the state of a [Store]. It is found by its
+/// type, so it needs one of its own: a `Trade`, not a `String`.
+final class ValueScope<T> extends StatelessWidget {
+  /// Creates a scope that offers [value] to the widgets in [child].
+  const ValueScope({required this.value, required this.child, super.key});
+
+  /// The value for [ScopeContext.select].
+  final T value;
+
+  /// The widgets that can read the value.
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      _InheritedValue(value: value, child: child);
+}
+
 /// Finds what the scopes above a widget offer.
 ///
 /// What a scope offers is found by its exact type. If several scopes offer the
@@ -134,7 +171,8 @@ extension ScopeContext on BuildContext {
   /// final price = context.select((MarketState state) => state.prices[symbol]);
   /// ```
   ///
-  /// The type of the parameter decides which state is read.
+  /// The type of the parameter decides what is read: the state of a
+  /// [ViewModelScope], or the value of a [ValueScope].
   ///
   /// The [selector] is called again after every change of the state, so it must
   /// be fast and have no side effects. Its results are compared with `==`. So
